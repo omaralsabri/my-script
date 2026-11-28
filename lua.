@@ -332,49 +332,58 @@ local function runFoodUntil100()
 end
 
 local function runDrinkUntil100()
-	local tOverall = os.clock()
+	unlockSpot()
 
-	while survivalEnabled and unlocked do
-		local val, found = getStat("water")
-		if found and val >= 100 then
-			unlockSpot()
-			return
-		end
+	local val, found = getStat("water")
+	if found and val >= 100 then
+		return
+	end
 
-		local _, hrp = getChar()
-		local distToWater = hrp and (hrp.Position - WATER_POINT).Magnitude or 999
-
+	local _, hrp, hum = getChar()
+	if hrp and hum then
+		local distToWater = (hrp.Position - WATER_POINT).Magnitude
 		if distToWater > 6.5 then
-			unlockSpot()
 			moveFastToPoint(WATER_POINT, "water")
-			if not (survivalEnabled and unlocked) then break end
-		end
-
-		local _, stopHrp = getChar()
-		lockAtSpot(stopHrp and stopHrp.Position or WATER_POINT, WATER_POINT)
-		if isDrinkPromptVisible() and not isStopDrinkingPromptVisible() then
-			pressKeyEOnce()
-		end
-
-		local tSeg = os.clock()
-		while survivalEnabled and unlocked do
-			enforceLock()
-			local curVal, hasStat = getStat("water")
-			if hasStat and curVal >= 100 then
+			if not (survivalEnabled and unlocked) then
 				unlockSpot()
 				return
 			end
-
-			if (os.clock() - tSeg) >= 3.5 then
-				break
-			end
-
-			task.wait(0.15)
 		end
 
-		if (os.clock() - tOverall) >= 45.0 then
+		_, hrp, hum = getChar()
+		if hrp and hum then
+			pcall(function()
+				local flatLook = Vector3.new(WATER_POINT.X, hrp.Position.Y, WATER_POINT.Z)
+				if (flatLook - hrp.Position).Magnitude > 0.1 then
+					hrp.CFrame = CFrame.lookAt(hrp.Position, flatLook)
+				end
+				hum:MoveTo(hrp.Position)
+			end)
+		end
+	end
+
+	if isDrinkPromptVisible() and not isStopDrinkingPromptVisible() then
+		pressKeyEOnce()
+		task.wait(0.25)
+	end
+
+	local tStart = os.clock()
+	while survivalEnabled and unlocked do
+		local curVal, hasStat = getStat("water")
+		if hasStat and curVal >= 100 then
 			break
 		end
+
+		if (os.clock() - tStart) >= 7.0 then
+			break
+		end
+
+		task.wait(0.25)
+	end
+
+	if isStopDrinkingPromptVisible() then
+		pressKeyEOnce()
+		task.wait(0.15)
 	end
 
 	unlockSpot()
