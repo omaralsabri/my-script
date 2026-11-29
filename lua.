@@ -9,6 +9,18 @@ local unlocked = false
 local SECRET_KEY = "SIMBA2026"
 
 local WATER_POINT = Vector3.new(-4615.3, 229.4, -281.7)
+local WATER_SEARCH_OFFSETS = {
+	Vector3.new(0, 0, 0),
+	Vector3.new(4, 0, 0),
+	Vector3.new(-4, 0, 0),
+	Vector3.new(0, 0, 4),
+	Vector3.new(0, 0, -4),
+	Vector3.new(5, 0, 4),
+	Vector3.new(-5, 0, 4),
+	Vector3.new(5, 0, -4),
+	Vector3.new(-5, 0, -4),
+}
+
 local GRASS_POINTS = {
 	Vector3.new(-4520.0, 236.6, -289.2),
 	Vector3.new(-4477.3, 236.6, -320.0),
@@ -332,58 +344,86 @@ local function runFoodUntil100()
 end
 
 local function runDrinkUntil100()
-	unlockSpot()
+	local offsetIdx = 1
+	local attempts = 0
+	local tOverall = os.clock()
 
-	local val, found = getStat("water")
-	if found and val >= 100 then
-		return
-	end
+	while survivalEnabled and unlocked do
+		local val, found = getStat("water")
+		if found and val >= 100 then
+			unlockSpot()
+			return
+		end
 
-	local _, hrp, hum = getChar()
-	if hrp and hum then
-		local distToWater = (hrp.Position - WATER_POINT).Magnitude
-		if distToWater > 6.5 then
-			moveFastToPoint(WATER_POINT, "water")
+		if attempts >= 18 or (os.clock() - tOverall) >= 45.0 then
+			break
+		end
+
+		local targetSpot = WATER_POINT + (WATER_SEARCH_OFFSETS[offsetIdx] or Vector3.zero)
+		offsetIdx = (offsetIdx % #WATER_SEARCH_OFFSETS) + 1
+		attempts = attempts + 1
+
+		local _, hrp = getChar()
+		local distToSpot = hrp and (hrp.Position - targetSpot).Magnitude or 999
+
+		if distToSpot > 3.5 then
+			unlockSpot()
+			moveFastToPoint(targetSpot, "water")
 			if not (survivalEnabled and unlocked) then
 				unlockSpot()
 				return
 			end
 		end
 
-		_, hrp, hum = getChar()
-		if hrp and hum then
-			pcall(function()
-				local flatLook = Vector3.new(WATER_POINT.X, hrp.Position.Y, WATER_POINT.Z)
-				if (flatLook - hrp.Position).Magnitude > 0.1 then
-					hrp.CFrame = CFrame.lookAt(hrp.Position, flatLook)
+		local afterMoveVal, afterMoveFound = getStat("water")
+		if afterMoveFound and afterMoveVal >= 100 then
+			unlockSpot()
+			return
+		end
+
+		local _, stopHrp = getChar()
+		lockAtSpot(stopHrp and stopHrp.Position or targetSpot, WATER_POINT)
+		if isDrinkPromptVisible() and not isStopDrinkingPromptVisible() then
+			pressKeyEOnce()
+		end
+
+		local startDrinkVal = select(1, getStat("water"))
+		local startedDrinking = isStopDrinkingPromptVisible()
+		local tSeg = os.clock()
+
+		while survivalEnabled and unlocked do
+			enforceLock()
+
+			local curVal, hasStat = getStat("water")
+			if hasStat and curVal >= 100 then
+				if isStopDrinkingPromptVisible() then
+					pressKeyEOnce()
+					task.wait(0.1)
 				end
-				hum:MoveTo(hrp.Position)
-			end)
+				unlockSpot()
+				return
+			end
+
+			if isStopDrinkingPromptVisible() then
+				startedDrinking = true
+			end
+
+			if hasStat and startDrinkVal and curVal > startDrinkVal then
+				startedDrinking = true
+				startDrinkVal = curVal
+			end
+
+			local elapsed = os.clock() - tSeg
+			if not startedDrinking and elapsed >= 2.2 then
+				break
+			elseif startedDrinking and elapsed >= 8.0 then
+				break
+			end
+
+			task.wait(0.15)
 		end
-	end
 
-	if isDrinkPromptVisible() and not isStopDrinkingPromptVisible() then
-		pressKeyEOnce()
-		task.wait(0.25)
-	end
-
-	local tStart = os.clock()
-	while survivalEnabled and unlocked do
-		local curVal, hasStat = getStat("water")
-		if hasStat and curVal >= 100 then
-			break
-		end
-
-		if (os.clock() - tStart) >= 7.0 then
-			break
-		end
-
-		task.wait(0.25)
-	end
-
-	if isStopDrinkingPromptVisible() then
-		pressKeyEOnce()
-		task.wait(0.15)
+		unlockSpot()
 	end
 
 	unlockSpot()
