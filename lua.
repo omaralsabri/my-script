@@ -240,6 +240,7 @@ local function moveFastToPoint(targetPos, mode)
 	local _, hrp, hum = getChar()
 	if not hrp or not hum then return false end
 
+	local maxMoveTime = (mode == "water") and 16.0 or 8.0
 	local tStart = os.clock()
 	while survivalEnabled and unlocked and not isLocked do
 		local _, curHrp, curHum = getChar()
@@ -266,9 +267,9 @@ local function moveFastToPoint(targetPos, mode)
 			return true
 		end
 
-		if (os.clock() - tStart) >= 8.0 then
+		if (os.clock() - tStart) >= maxMoveTime then
 			curHum:MoveTo(curHrp.Position)
-			return true
+			return mode == "water"
 		end
 
 		pcall(function()
@@ -355,7 +356,7 @@ local function runDrinkUntil100()
 			return
 		end
 
-		if attempts >= 18 or (os.clock() - tOverall) >= 45.0 then
+		if attempts >= 24 or (os.clock() - tOverall) >= 90.0 then
 			break
 		end
 
@@ -390,6 +391,7 @@ local function runDrinkUntil100()
 		local startDrinkVal = select(1, getStat("water"))
 		local startedDrinking = isStopDrinkingPromptVisible()
 		local tSeg = os.clock()
+		local lastPromptTry = os.clock()
 
 		while survivalEnabled and unlocked do
 			enforceLock()
@@ -413,10 +415,17 @@ local function runDrinkUntil100()
 				startDrinkVal = curVal
 			end
 
+			if not startedDrinking and (os.clock() - lastPromptTry) >= 1.2 then
+				lastPromptTry = os.clock()
+				if isDrinkPromptVisible() and not isStopDrinkingPromptVisible() then
+					pressKeyEOnce()
+				end
+			end
+
 			local elapsed = os.clock() - tSeg
-			if not startedDrinking and elapsed >= 2.2 then
+			if not startedDrinking and elapsed >= 3.5 then
 				break
-			elseif startedDrinking and elapsed >= 8.0 then
+			elseif startedDrinking and elapsed >= 15.0 then
 				break
 			end
 
