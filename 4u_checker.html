@@ -1,0 +1,59 @@
+
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>4U Checker</title>
+<style>
+body{background:#0b1020;color:white;font-family:Arial;text-align:center;padding:18px}
+.box{background:#151d31;padding:20px;border-radius:18px;margin:15px auto;max-width:500px}
+button,select{padding:13px;margin:7px;border:0;border-radius:10px;font-size:16px}
+button{background:#8b5cf6;color:white}
+select{background:#26334d;color:white}
+.item{background:#26334d;padding:12px;margin:7px;border-radius:9px;direction:ltr}
+h1{color:#a78bfa}
+</style>
+</head>
+<body>
+<h1>4U CHECKER</h1>
+<p>مولّد اليوزرات الرباعية</p>
+<div class="box">
+<label>عدد اليوزرات</label><br>
+<select id="amount">
+<option>20</option><option selected>50</option>
+<option>100</option><option>250</option><option>500</option>
+</select>
+<br>
+<label>نوع اليوزر</label><br>
+<select id="type">
+<option value="all">الكل</option>
+<option value="letters">حروف فقط</option>
+<option value="alnum">حروف وأرقام</option>
+</select>
+<br>
+<button onclick="generate()">ولّد يوزرات</button>
+<button onclick="copyAll()">نسخ الكل</button>
+<div id="results">النتائج ستظهر هنا</div>
+</div>
+<script>
+let names=[];
+function generate(){
+let chars="abcdefghijklmnopqrstuvwxyz0123456789._";
+if(document.getElementById("type").value==="letters")chars="abcdefghijklmnopqrstuvwxyz";
+if(document.getElementById("type").value==="alnum")chars="abcdefghijklmnopqrstuvwxyz0123456789";
+let set=new Set(),amount=+document.getElementById("amount").value;
+while(set.size<amount){
+let s="";
+for(let i=0;i<4;i++)s+=chars[Math.floor(Math.random()*chars.length)];
+if(!/^[._]|[._]$|[._]{2}/.test(s))set.add(s);
+}
+names=[...set];
+document.getElementById("results").innerHTML=
+names.map(n=>`<div class="item">@${n} <button onclick="copyOne('${n}')">نسخ</button> <button onclick="window.open('https://www.tiktok.com/@${n}','_blank')">فتح</button></div>`).join("");
+}
+function copyOne(n){navigator.clipboard.writeText(n).then(()=>alert("تم النسخ"))}
+function copyAll(){if(names.length)navigator.clipboard.writeText(names.join("\n")).then(()=>alert("تم نسخ الكل"));else alert("ولّد اليوزرات أولاً")}
+</script>
+</body>
+</html>
