@@ -1,619 +1,697 @@
--- Savannah Life Deer: Password "KSR TOP" + Fast Go + Auto Eat/Drink + Head Up + Menu Toggle
+
+-- Savannah Life | Simba Falls Coordinate-Guided Loop
+-- Grass -> 100 -> Water -> 100 -> Repeat
+
 local Players = game:GetService("Players")
-local VirtualUser = game:GetService("VirtualUser")
+local RunService = game:GetService("RunService")
+local VirtualInputManager = game:GetService("VirtualInputManager")
 
 local player = Players.LocalPlayer
-local camera = workspace.CurrentCamera
+local survivalEnabled = false
+local unlocked = false
 
-local Config = {
-	RequiredKey = "KSR TOP",
-	Unlocked = false,
-	FastGoEnabled = false,
-	AutoEatDrink = false,
-	HeadUpEnabled = true,
-	AntiAFK = true,
-	CaptureMode = false,
-	FastMoveDelay = 0.25,
-	ActionDelay = 0.45,
-	EatPhaseDuration = 40,
-	DrinkPhaseDuration = 30,
-	StandOffset = Vector3.new(0, 0.8, 0),
-	HeadUpDegrees = 32,
-	FoodPoints = {
-		Vector3.new(-6411.9, 3.6, 4422.7),
-		Vector3.new(-6364.8, 2.0, 4453.0),
-		Vector3.new(-6372.4, 3.1, 4375.7),
-		Vector3.new(-6428.8, 5.0, 4343.6)
-	},
-	WaterPoints = {
-		Vector3.new(-6544.3, -7.7, 4536.9),
-		Vector3.new(-6564.9, -15.6, 4562.3),
-		Vector3.new(-6551.4, -12.0, 4552.2),
-		Vector3.new(-6575.5, -21.8, 4589.2)
-	},
-	WaterSearchKeywords = {
-		"water", "drink", "pond", "river", "lake", "puddle", "stream", "waterfall"
-	},
-	TargetKeywords = {
-		"grass", "plant", "bush", "berry", "herb", "food", "eat", "graz", "foliage", "leaf",
-		"water", "drink", "pond", "river", "lake", "puddle", "stream"
-	},
-	CapturedActions = {}
+local SECRET_KEY = "SIMBA2026"
+
+local WATER_POINT = Vector3.new(-4615.3, 229.4, -281.7)
+
+local GRASS_POINTS = {
+    Vector3.new(-4520.0, 236.6, -289.2),
+    Vector3.new(-4477.3, 236.6, -320.0),
+    Vector3.new(-4520.7, 236.6, -281.2),
+    Vector3.new(-4502.3, 236.6, -329.3),
 }
 
-local CycleState = {
-	Phase = "EAT",
-	PhaseEndTime = 0,
-	FoodIndex = 1,
-	WaterIndex = 1
-}
+local FAST_SPEED = 55
+local isLocked = false
+local targetLockCF = nil
+local lockConn = nil
 
--- منع الطرد بسبب الخمول (AFK)
-player.Idled:Connect(function()
-	if Config.AntiAFK then
-		pcall(function()
-			VirtualUser:CaptureController()
-			VirtualUser:ClickButton2(Vector2.new())
-		end)
-	end
-end)
+local function getChar()
+    local char = player.Character
+    if not char or not char.Parent then
+        char = player.CharacterAdded:Wait()
+    end
 
-local function getCharacterParts()
-	local char = player.Character or player.CharacterAdded:Wait()
-	local root = char:FindFirstChild("HumanoidRootPart")
-		or char:FindFirstChild("Torso")
-		or char:FindFirstChild("UpperTorso")
-		or char.PrimaryPart
-	local head = char:FindFirstChild("Head")
-	return char, root, head
+    local hrp = char:FindFirstChild("HumanoidRootPart")
+        or char:WaitForChild("HumanoidRootPart", 5)
+
+    local hum = char:FindFirstChildOfClass("Humanoid")
+        or char:WaitForChild("Humanoid", 5)
+
+    return char, hrp, hum
 end
 
-local function isWaterNearPoint(point, radius)
-	local char = player.Character
-	local searchRadius = radius or 25
+local function getStat(kind)
+    local keys = kind == "food"
+        and {"hunger", "food", "eat", "appetite", "stomach", "fullness", "nourish"}
+        or {"thirst", "water", "drink", "hydration"}
 
-	for _, obj in ipairs(workspace:GetDescendants()) do
-		if obj:IsA("BasePart") and obj.Size.Magnitude > 0.1 then
-			if not (char and obj:IsDescendantOf(char)) then
-				local dist = (obj.Position - point).Magnitude
-				if dist <= searchRadius then
-					local n = string.lower(obj.Name)
-					local p = obj.Parent and string.lower(obj.Parent.Name) or ""
-					for _, kw in ipairs(Config.WaterSearchKeywords) do
-						if string.find(n, kw, 1, true) or string.find(p, kw, 1, true) then
-							return true, obj
-						end
-					end
-				end
-			end
-		end
-	end
+    local function matchName(nm)
+        local l = string.lower(nm)
 
-	return false, nil
+        for _, k in ipairs(keys) do
+            if string.find(l, k, 1, true) then
+                return true
+            end
+        end
+
+        return false
+    end
+
+    local char = player.Character
+    local roots = {player, char}
+
+    for _, root in ipairs(roots) do
+        if root then
+            local okAttr, attrs = pcall(function()
+                return root:GetAttributes()
+            end)
+
+            if okAttr and attrs then
+                for attrName, attrVal in pairs(attrs) do
+                    if typeof(attrVal) == "number" and matchName(attrName) then
+                        return math.clamp(attrVal, 0, 100), true
+                    end
+                end
+            end
+
+            for _, obj in ipairs(root:GetDescendants()) do
+                if (obj:IsA("NumberValue") or obj:IsA("IntValue"))
+                    and matchName(obj.Name) then
+
+                    return math.clamp(obj.Value, 0, 100), true
+                end
+            end
+        end
+    end
+
+    return nil, false
 end
 
-local function findNearestTarget(rootPart)
-	if not rootPart then return nil end
-	local char = player.Character
-	local bestPart = nil
-	local shortestDist = math.huge
+local function enforceLock()
+    if not isLocked or not targetLockCF then return end
 
-	for _, obj in ipairs(workspace:GetDescendants()) do
-		if obj:IsA("BasePart") and obj.Size.Magnitude > 0.1 then
-			if not (char and obj:IsDescendantOf(char)) then
-				local n = string.lower(obj.Name)
-				local p = obj.Parent and string.lower(obj.Parent.Name) or ""
-				for _, kw in ipairs(Config.TargetKeywords) do
-					if string.find(n, kw, 1, true) or string.find(p, kw, 1, true) then
-						local dist = (obj.Position - rootPart.Position).Magnitude
-						if dist < shortestDist then
-							shortestDist = dist
-							bestPart = obj
-						end
-						break
-					end
-				end
-			end
-		end
-	end
+    local char, hrp, hum = getChar()
+    if not hrp or not hum then return end
 
-	return bestPart
+    pcall(function()
+        hum.WalkSpeed = 0
+        hum.JumpPower = 0
+
+        if hum.UseJumpPower == false then
+            hum.JumpHeight = 0
+        end
+
+        hrp.AssemblyLinearVelocity = Vector3.zero
+        hrp.AssemblyAngularVelocity = Vector3.zero
+
+        if char then
+            for _, part in ipairs(char:GetDescendants()) do
+                if part:IsA("BasePart") then
+                    part.AssemblyLinearVelocity = Vector3.zero
+                    part.AssemblyAngularVelocity = Vector3.zero
+                end
+            end
+        end
+
+        hrp.Anchored = true
+
+        if (hrp.Position - targetLockCF.Position).Magnitude > 0.02
+            or hrp.CFrame.LookVector:Dot(targetLockCF.LookVector) < 0.998 then
+
+            hrp.CFrame = targetLockCF
+        end
+    end)
 end
 
-local function fastGoToPosition(rootPart, pos)
-	if not rootPart or not pos then return end
-	pcall(function()
-		rootPart.AssemblyLinearVelocity = Vector3.zero
-		rootPart.AssemblyAngularVelocity = Vector3.zero
-		rootPart.CFrame = CFrame.new(pos + Config.StandOffset)
-	end)
+local function lockAtSpot(pos, lookAtPos)
+    local _, hrp, hum = getChar()
+    if not hrp or not hum then return end
+
+    local basePos = pos or hrp.Position
+
+    if lookAtPos then
+        local flatLook = Vector3.new(
+            lookAtPos.X,
+            basePos.Y,
+            lookAtPos.Z
+        )
+
+        if (flatLook - basePos).Magnitude > 0.1 then
+            targetLockCF = CFrame.lookAt(basePos, flatLook)
+        else
+            targetLockCF = CFrame.new(basePos)
+        end
+    else
+        targetLockCF = CFrame.new(basePos)
+    end
+
+    isLocked = true
+    enforceLock()
+
+    if lockConn then
+        lockConn:Disconnect()
+        lockConn = nil
+    end
+
+    lockConn = RunService.Heartbeat:Connect(function()
+        if survivalEnabled and unlocked and isLocked then
+            enforceLock()
+        end
+    end)
 end
 
-local function fastGoToTarget(rootPart, targetPart)
-	if not rootPart or not targetPart then return end
-	fastGoToPosition(rootPart, targetPart.Position)
+local function unlockSpot()
+    isLocked = false
+    targetLockCF = nil
+
+    if lockConn then
+        lockConn:Disconnect()
+        lockConn = nil
+    end
+
+    local char, hrp, hum = getChar()
+    if not hrp or not hum then return end
+
+    pcall(function()
+        if char then
+            for _, part in ipairs(char:GetDescendants()) do
+                if part:IsA("BasePart") then
+                    part.Anchored = false
+                end
+            end
+        end
+
+        hrp.Anchored = false
+        hum.Sit = false
+        hum.PlatformStand = false
+        hum.WalkSpeed = FAST_SPEED
+
+        if hum.JumpPower < 35 then
+            hum.JumpPower = 50
+        end
+    end)
 end
 
-local function raiseDeerHead()
-	if not Config.HeadUpEnabled then return end
-	local _, root, head = getCharacterParts()
-	if not root then return end
+local function hasPromptText(patterns)
+    local _, hrp = getChar()
+    if not hrp then return false, nil end
 
-	local pos = root.Position
-	local forward = root.CFrame.LookVector
-	local flatLook = pos + Vector3.new(forward.X, 0, forward.Z)
-	local baseCF = CFrame.lookAt(pos, flatLook)
-	local upTilt = CFrame.Angles(math.rad(Config.HeadUpDegrees), 0, 0)
+    for _, obj in ipairs(workspace:GetDescendants()) do
+        if obj:IsA("ProximityPrompt") and obj.Enabled then
+            local txt = string.lower(
+                (obj.ActionText or "") .. " " .. (obj.ObjectText or "")
+            )
 
-	pcall(function()
-		root.CFrame = baseCF * upTilt
-	end)
+            local p = obj.Parent
+                and obj.Parent:IsA("BasePart")
+                and obj.Parent.Position
 
-	if head then
-		local neck = head:FindFirstChildWhichIsA("Motor6D") or head:FindFirstChild("Neck")
-		if neck and neck:IsA("Motor6D") then
-			pcall(function()
-				neck.C0 = neck.C0 * CFrame.Angles(-math.rad(Config.HeadUpDegrees * 0.6), 0, 0)
-			end)
-		end
-	end
+            if p and (p - hrp.Position).Magnitude <= 22 then
+                for _, pat in ipairs(patterns) do
+                    if string.find(txt, pat, 1, true) then
+                        return true, p
+                    end
+                end
+            end
+        end
+    end
 
-	if camera and head then
-		pcall(function()
-			local camPos = head.Position + Vector3.new(0, 1.5, 0)
-			local dir = Vector3.new(forward.X, 0, forward.Z)
-			if dir.Magnitude < 0.1 then dir = Vector3.new(0, 0, -1) end
-			camera.CFrame = CFrame.lookAt(camPos, camPos + dir.Unit * 8 + Vector3.new(0, 4.5, 0))
-		end)
-	end
+    local pg = player:FindFirstChildOfClass("PlayerGui")
+
+    if pg then
+        for _, guiObj in ipairs(pg:GetDescendants()) do
+            if guiObj:IsA("GuiObject") and guiObj.Visible then
+                local txt = ""
+
+                if guiObj:IsA("TextLabel") or guiObj:IsA("TextButton") then
+                    txt = string.lower(guiObj.Text or "")
+                end
+
+                local nm = string.lower(guiObj.Name or "")
+
+                for _, pat in ipairs(patterns) do
+                    if string.find(txt, pat, 1, true)
+                        or string.find(nm, pat, 1, true) then
+
+                        return true, hrp.Position
+                    end
+                end
+            end
+        end
+    end
+
+    return false, nil
 end
 
-local function saveCapturedAction(remoteObj, argsTable)
-	for _, item in ipairs(Config.CapturedActions) do
-		if item.remote == remoteObj then
-			item.args = argsTable
-			return
-		end
-	end
-	table.insert(Config.CapturedActions, {
-		remote = remoteObj,
-		args = argsTable
-	})
+local function isEatPromptVisible()
+    return hasPromptText({
+        "eat", "graze", "food",
+        "تناول", "الطعام", "أكل", "اكل"
+    })
 end
 
-local function fireCapturedRemotes(filterType)
-	if #Config.CapturedActions == 0 then return end
-	for _, entry in ipairs(Config.CapturedActions) do
-		if entry.remote then
-			local rName = string.lower(entry.remote.Name)
-			local matchesFilter = true
-			if filterType == "EAT" then
-				matchesFilter = not (string.find(rName, "drink", 1, true) or string.find(rName, "water", 1, true) or string.find(rName, "thirst", 1, true))
-			elseif filterType == "DRINK" then
-				matchesFilter = not (string.find(rName, "eat", 1, true) or string.find(rName, "food", 1, true) or string.find(rName, "graz", 1, true) or string.find(rName, "hunger", 1, true))
-			end
-
-			if matchesFilter then
-				pcall(function()
-					if entry.remote:IsA("RemoteEvent") then
-						entry.remote:FireServer(unpack(entry.args))
-					elseif entry.remote:IsA("RemoteFunction") then
-						entry.remote:InvokeServer(unpack(entry.args))
-					end
-				end)
-			end
-		end
-	end
+local function isStopEatingPromptVisible()
+    return hasPromptText({
+        "stop eating",
+        "للتوقف عن الأكل",
+        "للتوقف عن الاكل"
+    })
 end
 
-if hookmetamethod then
-	local oldNamecall
-	oldNamecall = hookmetamethod(game, "__namecall", function(self, ...)
-		local method = getnamecallmethod()
-		local args = {...}
-		if (method == "FireServer" or method == "InvokeServer") and not checkcaller() then
-			local lowerName = string.lower(self.Name)
-			local isFoodOrWater = string.find(lowerName, "eat")
-				or string.find(lowerName, "drink")
-				or string.find(lowerName, "food")
-				or string.find(lowerName, "water")
-				or string.find(lowerName, "hunger")
-				or string.find(lowerName, "thirst")
-				or string.find(lowerName, "graz")
-				or string.find(lowerName, "consume")
+local function isDrinkPromptVisible()
+    return hasPromptText({
+        "drink", "water", "شرب", "ماء"
+    })
+end
 
-			if Config.CaptureMode or isFoodOrWater then
-				saveCapturedAction(self, args)
-				if Config.CaptureMode then
-					Config.CaptureMode = false
-				end
-			end
-		end
-		return oldNamecall(self, ...)
-	end)
+local function isStopDrinkingPromptVisible()
+    return hasPromptText({
+        "stop drinking",
+        "للتوقف عن الشرب"
+    })
+end
+
+local function pressKeyEOnce()
+    pcall(function()
+        if VirtualInputManager then
+            VirtualInputManager:SendKeyEvent(
+                true, Enum.KeyCode.E, false, game
+            )
+
+            task.wait(0.05)
+
+            VirtualInputManager:SendKeyEvent(
+                false, Enum.KeyCode.E, false, game
+            )
+        end
+    end)
+end
+
+-- MOVEMENT: corrected water movement
+local function moveFastToPoint(targetPos, mode)
+    unlockSpot()
+
+    local _, hrp, hum = getChar()
+    if not hrp or not hum then return false end
+
+    local tStart = os.clock()
+    local moveTimeout = mode == "water" and 25 or 15
+
+    while survivalEnabled and unlocked and not isLocked do
+        local _, curHrp, curHum = getChar()
+
+        if not curHrp or not curHum then
+            return false
+        end
+
+        if mode == "food" then
+            local fVal, hasFood = getStat("food")
+
+            if hasFood and fVal >= 100 then
+                curHum:MoveTo(curHrp.Position)
+                return true
+            end
+
+        elseif mode == "water" then
+            local wVal, hasWater = getStat("water")
+
+            if hasWater and wVal >= 100 then
+                curHum:MoveTo(curHrp.Position)
+                return true
+            end
+        end
+
+        -- Keep the player's current height while approaching water.
+        local flatGoal = Vector3.new(
+            targetPos.X,
+            curHrp.Position.Y,
+            targetPos.Z
+        )
+
+        local dist = (flatGoal - curHrp.Position).Magnitude
+
+        local reachDistance = mode == "water" and 8 or 5.5
+
+        if dist <= reachDistance then
+            curHum:MoveTo(curHrp.Position)
+            return true
+        end
+
+        -- Do not report success if the destination was not reached.
+        if (os.clock() - tStart) >= moveTimeout then
+            curHum:MoveTo(curHrp.Position)
+            return false
+        end
+
+        pcall(function()
+            curHrp.Anchored = false
+            curHum.Sit = false
+            curHum.PlatformStand = false
+            curHum.WalkSpeed = FAST_SPEED
+
+            if dist > 0.3 then
+                local lookTarget = Vector3.new(
+                    flatGoal.X,
+                    curHrp.Position.Y,
+                    flatGoal.Z
+                )
+
+                curHrp.CFrame = curHrp.CFrame:Lerp(
+                    CFrame.lookAt(curHrp.Position, lookTarget),
+                    0.65
+                )
+            end
+
+            -- Water uses the flat target, not the lower water Y coordinate.
+            local moveTarget = mode == "water" and flatGoal or targetPos
+            curHum:MoveTo(moveTarget)
+        end)
+
+        task.wait(0.07)
+    end
+
+    return false
+end
+
+local function runFoodUntil100()
+    local idx = 1
+    local cycles = 0
+
+    while survivalEnabled and unlocked do
+        unlockSpot()
+
+        local val, found = getStat("food")
+
+        if found and val >= 100 then
+            break
+        end
+
+        if cycles >= 16 then
+            break
+        end
+
+        local point = GRASS_POINTS[idx] or GRASS_POINTS[1]
+        idx = (idx % #GRASS_POINTS) + 1
+        cycles = cycles + 1
+
+        moveFastToPoint(point, "food")
+
+        if not (survivalEnabled and unlocked) then
+            break
+        end
+
+        local afterMoveVal, afterMoveFound = getStat("food")
+
+        if afterMoveFound and afterMoveVal >= 100 then
+            break
+        end
+
+        local _, stopHrp = getChar()
+
+        lockAtSpot(
+            stopHrp and stopHrp.Position or point,
+            point
+        )
+
+        if isEatPromptVisible() and not isStopEatingPromptVisible() then
+            pressKeyEOnce()
+        end
+
+        local t0 = os.clock()
+
+        while survivalEnabled and unlocked do
+            enforceLock()
+
+            local curVal, hasStat = getStat("food")
+
+            if hasStat and curVal >= 100 then
+                unlockSpot()
+                return
+            end
+
+            if (os.clock() - t0) >= 4.0 then
+                break
+            end
+
+            task.wait(0.15)
+        end
+
+        unlockSpot()
+    end
+
+    unlockSpot()
+end
+
+-- DRINKING: no anchoring or locking while swimming
+local function runDrinkUntil100()
+    local tOverall = os.clock()
+
+    while survivalEnabled and unlocked do
+        local val, found = getStat("water")
+
+        if found and val >= 100 then
+            unlockSpot()
+            return
+        end
+
+        local _, hrp = getChar()
+
+        if not hrp then
+            break
+        end
+
+        -- Check horizontal distance only.
+        local dx = hrp.Position.X - WATER_POINT.X
+        local dz = hrp.Position.Z - WATER_POINT.Z
+        local horizontalDistance = math.sqrt(dx * dx + dz * dz)
+
+        if horizontalDistance > 8 then
+            unlockSpot()
+
+            local reached = moveFastToPoint(WATER_POINT, "water")
+
+            if not (survivalEnabled and unlocked) then
+                break
+            end
+
+            if not reached then
+                task.wait(0.5)
+
+                if (os.clock() - tOverall) >= 45 then
+                    break
+                end
+
+                continue
+            end
+        end
+
+        -- Make sure the character is free to swim.
+        unlockSpot()
+
+        local _, currentHrp, currentHum = getChar()
+
+        if currentHrp and currentHum then
+            pcall(function()
+                currentHrp.Anchored = false
+                currentHum.Sit = false
+                currentHum.PlatformStand = false
+                currentHum.WalkSpeed = FAST_SPEED
+            end)
+        end
+
+        -- Start drinking only when the prompt is visible.
+        if isDrinkPromptVisible() and not isStopDrinkingPromptVisible() then
+            pressKeyEOnce()
+        end
+
+        local tSeg = os.clock()
+
+        while survivalEnabled and unlocked do
+            local curVal, hasStat = getStat("water")
+
+            if hasStat and curVal >= 100 then
+                unlockSpot()
+                return
+            end
+
+            -- Do not freeze or anchor the character here.
+            if (os.clock() - tSeg) >= 3.5 then
+                break
+            end
+
+            task.wait(0.15)
+        end
+
+        if (os.clock() - tOverall) >= 45.0 then
+            break
+        end
+    end
+
+    unlockSpot()
 end
 
 local function buildUI()
-	local pg = player:WaitForChild("PlayerGui")
-	local old = pg:FindFirstChild("DeerKsrTopGui")
-	if old then old:Destroy() end
+    local pg = player:FindFirstChildOfClass("PlayerGui")
+        or player:WaitForChild("PlayerGui", 10)
 
-	local gui = Instance.new("ScreenGui")
-	gui.Name = "DeerKsrTopGui"
-	gui.ResetOnSpawn = false
-	gui.Parent = pg
+    if not pg then return end
 
-	-- نافذة إدخال كلمة السر
-	local keyFrame = Instance.new("Frame")
-	keyFrame.Size = UDim2.new(0, 240, 0, 155)
-	keyFrame.Position = UDim2.new(0.04, 0, 0.28, 0)
-	keyFrame.BackgroundColor3 = Color3.fromRGB(18, 18, 22)
-	keyFrame.BorderSizePixel = 0
-	keyFrame.Active = true
-	keyFrame.Draggable = true
-	keyFrame.Parent = gui
+    local old = pg:FindFirstChild("SimbaCleanUI")
 
-	local kCorner = Instance.new("UICorner")
-	kCorner.CornerRadius = UDim.new(0, 12)
-	kCorner.Parent = keyFrame
+    if old then
+        old:Destroy()
+    end
 
-	local kStroke = Instance.new("UIStroke")
-	kStroke.Color = Color3.fromRGB(200, 40, 40)
-	kStroke.Thickness = 1.5
-	kStroke.Parent = keyFrame
+    local gui = Instance.new("ScreenGui")
+    gui.Name = "SimbaCleanUI"
+    gui.ResetOnSpawn = false
 
-	local kTitle = Instance.new("TextLabel")
-	kTitle.Size = UDim2.new(1, -20, 0, 26)
-	kTitle.Position = UDim2.new(0, 10, 0, 8)
-	kTitle.BackgroundTransparency = 1
-	kTitle.Text = "ENTER KEY TO OPEN"
-	kTitle.TextColor3 = Color3.fromRGB(255, 255, 255)
-	kTitle.Font = Enum.Font.GothamBold
-	kTitle.TextSize = 11
-	kTitle.Parent = keyFrame
+    pcall(function()
+        gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+    end)
 
-	local keyBox = Instance.new("TextBox")
-	keyBox.Size = UDim2.new(1, -24, 0, 34)
-	keyBox.Position = UDim2.new(0, 12, 0, 40)
-	keyBox.BackgroundColor3 = Color3.fromRGB(30, 30, 38)
-	keyBox.PlaceholderText = "Type key..."
-	keyBox.Text = ""
-	keyBox.TextColor3 = Color3.fromRGB(255, 255, 255)
-	keyBox.PlaceholderColor3 = Color3.fromRGB(140, 140, 155)
-	keyBox.Font = Enum.Font.Gotham
-	keyBox.TextSize = 12
-	keyBox.ClearTextOnFocus = false
-	keyBox.Parent = keyFrame
+    gui.Parent = pg
 
-	local boxCorner = Instance.new("UICorner")
-	boxCorner.CornerRadius = UDim.new(0, 8)
-	boxCorner.Parent = keyBox
+    local keyFrame = Instance.new("Frame")
+    keyFrame.Size = UDim2.new(0, 230, 0, 115)
+    keyFrame.Position = UDim2.new(0.03, 0, 0.38, 0)
+    keyFrame.BackgroundColor3 = Color3.fromRGB(22, 24, 28)
+    keyFrame.BorderSizePixel = 0
+    keyFrame.Parent = gui
 
-	local submitBtn = Instance.new("TextButton")
-	submitBtn.Size = UDim2.new(1, -24, 0, 34)
-	submitBtn.Position = UDim2.new(0, 12, 0, 82)
-	submitBtn.BackgroundColor3 = Color3.fromRGB(34, 139, 34)
-	submitBtn.Text = "UNLOCK MENU"
-	submitBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
-	submitBtn.Font = Enum.Font.GothamBold
-	submitBtn.TextSize = 11
-	submitBtn.Parent = keyFrame
+    local c1 = Instance.new("UICorner")
+    c1.CornerRadius = UDim.new(0, 10)
+    c1.Parent = keyFrame
 
-	local subCorner = Instance.new("UICorner")
-	subCorner.CornerRadius = UDim.new(0, 8)
-	subCorner.Parent = submitBtn
+    local keyBox = Instance.new("TextBox")
+    keyBox.Size = UDim2.new(0.9, 0, 0, 36)
+    keyBox.Position = UDim2.new(0.05, 0, 0.12, 0)
+    keyBox.BackgroundColor3 = Color3.fromRGB(36, 39, 46)
+    keyBox.TextColor3 = Color3.fromRGB(255, 255, 255)
+    keyBox.PlaceholderText = "أدخل المفتاح السري"
+    keyBox.Text = ""
+    keyBox.Font = Enum.Font.Gotham
+    keyBox.TextSize = 14
+    keyBox.ClearTextOnFocus = false
+    keyBox.Parent = keyFrame
 
-	local keyMsg = Instance.new("TextLabel")
-	keyMsg.Size = UDim2.new(1, -20, 0, 22)
-	keyMsg.Position = UDim2.new(0, 10, 1, -26)
-	keyMsg.BackgroundTransparency = 1
-	keyMsg.Text = "Locked"
-	keyMsg.TextColor3 = Color3.fromRGB(210, 90, 90)
-	keyMsg.Font = Enum.Font.Gotham
-	keyMsg.TextSize = 10
-	keyMsg.Parent = keyFrame
+    local rawKey = ""
+    local syncing = false
 
-	-- زر فتح القائمة بعد فك القفل
-	local openBtn = Instance.new("TextButton")
-	openBtn.Size = UDim2.new(0, 120, 0, 36)
-	openBtn.Position = UDim2.new(0.04, 0, 0.24, 0)
-	openBtn.BackgroundColor3 = Color3.fromRGB(22, 22, 28)
-	openBtn.Text = "OPEN MENU"
-	openBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
-	openBtn.Font = Enum.Font.GothamBold
-	openBtn.TextSize = 12
-	openBtn.Visible = false
-	openBtn.Active = true
-	openBtn.Draggable = true
-	openBtn.Parent = gui
+    keyBox:GetPropertyChangedSignal("Text"):Connect(function()
+        if syncing then return end
 
-	local openCorner = Instance.new("UICorner")
-	openCorner.CornerRadius = UDim.new(0, 8)
-	openCorner.Parent = openBtn
+        syncing = true
 
-	local openStroke = Instance.new("UIStroke")
-	openStroke.Color = Color3.fromRGB(200, 40, 40)
-	openStroke.Thickness = 1.5
-	openStroke.Parent = openBtn
+        local txt = keyBox.Text
 
-	-- القائمة الرئيسية
-	local frame = Instance.new("Frame")
-	frame.Size = UDim2.new(0, 245, 0, 250)
-	frame.Position = UDim2.new(0.04, 0, 0.25, 0)
-	frame.BackgroundColor3 = Color3.fromRGB(18, 18, 22)
-	frame.BorderSizePixel = 0
-	frame.Visible = false
-	frame.Active = true
-	frame.Draggable = true
-	frame.Parent = gui
+        if #txt < #rawKey then
+            rawKey = string.sub(rawKey, 1, #txt)
+        elseif #txt > #rawKey then
+            local added = string.gsub(
+                string.sub(txt, #rawKey + 1),
+                "•",
+                ""
+            )
 
-	local corner = Instance.new("UICorner")
-	corner.CornerRadius = UDim.new(0, 12)
-	corner.Parent = frame
+            rawKey = rawKey .. added
+        end
 
-	local stroke = Instance.new("UIStroke")
-	stroke.Color = Color3.fromRGB(200, 40, 40)
-	stroke.Thickness = 1.5
-	stroke.Parent = frame
+        keyBox.Text = string.rep("•", #rawKey)
+        syncing = false
+    end)
 
-	local title = Instance.new("TextLabel")
-	title.Size = UDim2.new(1, -70, 0, 28)
-	title.Position = UDim2.new(0, 10, 0, 6)
-	title.BackgroundTransparency = 1
-	title.TextXAlignment = Enum.TextXAlignment.Left
-	title.Text = "KSR TOP - DEER MENU"
-	title.TextColor3 = Color3.fromRGB(255, 255, 255)
-	title.Font = Enum.Font.GothamBold
-	title.TextSize = 11
-	title.Parent = frame
+    local unlockBtn = Instance.new("TextButton")
+    unlockBtn.Size = UDim2.new(0.9, 0, 0, 36)
+    unlockBtn.Position = UDim2.new(0.05, 0, 0.56, 0)
+    unlockBtn.BackgroundColor3 = Color3.fromRGB(45, 120, 210)
+    unlockBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+    unlockBtn.Font = Enum.Font.GothamBold
+    unlockBtn.TextSize = 14
+    unlockBtn.Text = "تأكيد المفتاح"
+    unlockBtn.Parent = keyFrame
 
-	local closeBtn = Instance.new("TextButton")
-	closeBtn.Size = UDim2.new(0, 52, 0, 24)
-	closeBtn.Position = UDim2.new(1, -60, 0, 8)
-	closeBtn.BackgroundColor3 = Color3.fromRGB(90, 25, 25)
-	closeBtn.Text = "CLOSE"
-	closeBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
-	closeBtn.Font = Enum.Font.GothamBold
-	closeBtn.TextSize = 10
-	closeBtn.Parent = frame
+    local mainFrame = Instance.new("Frame")
+    mainFrame.Size = UDim2.new(0, 220, 0, 96)
+    mainFrame.Position = UDim2.new(0.03, 0, 0.38, 0)
+    mainFrame.BackgroundColor3 = Color3.fromRGB(22, 24, 28)
+    mainFrame.BorderSizePixel = 0
+    mainFrame.Visible = false
+    mainFrame.Parent = gui
 
-	local closeCorner = Instance.new("UICorner")
-	closeCorner.CornerRadius = UDim.new(0, 6)
-	closeCorner.Parent = closeBtn
+    local c2 = Instance.new("UICorner")
+    c2.CornerRadius = UDim.new(0, 10)
+    c2.Parent = mainFrame
 
-	local fastBtn = Instance.new("TextButton")
-	fastBtn.Size = UDim2.new(1, -20, 0, 35)
-	fastBtn.Position = UDim2.new(0, 10, 0, 40)
-	fastBtn.BackgroundColor3 = Color3.fromRGB(150, 30, 30)
-	fastBtn.Text = "FAST GO: OFF"
-	fastBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
-	fastBtn.Font = Enum.Font.GothamBold
-	fastBtn.TextSize = 11
-	fastBtn.Parent = frame
+    local enableBtn = Instance.new("TextButton")
+    enableBtn.Size = UDim2.new(0.9, 0, 0, 36)
+    enableBtn.Position = UDim2.new(0.05, 0, 0.1, 0)
+    enableBtn.BackgroundColor3 = Color3.fromRGB(35, 155, 90)
+    enableBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+    enableBtn.Font = Enum.Font.GothamBold
+    enableBtn.TextSize = 14
+    enableBtn.Text = "تفعيل البقاء"
+    enableBtn.Parent = mainFrame
 
-	local fastCorner = Instance.new("UICorner")
-	fastCorner.CornerRadius = UDim.new(0, 8)
-	fastCorner.Parent = fastBtn
+    local disableBtn = Instance.new("TextButton")
+    disableBtn.Size = UDim2.new(0.9, 0, 0, 36)
+    disableBtn.Position = UDim2.new(0.05, 0, 0.54, 0)
+    disableBtn.BackgroundColor3 = Color3.fromRGB(180, 50, 50)
+    disableBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+    disableBtn.Font = Enum.Font.GothamBold
+    disableBtn.TextSize = 14
+    disableBtn.Text = "تقفيل البقاء"
+    disableBtn.Parent = mainFrame
 
-	local farmBtn = Instance.new("TextButton")
-	farmBtn.Size = UDim2.new(1, -20, 0, 35)
-	farmBtn.Position = UDim2.new(0, 10, 0, 80)
-	farmBtn.BackgroundColor3 = Color3.fromRGB(150, 30, 30)
-	farmBtn.Text = "AUTO EAT/DRINK: OFF"
-	farmBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
-	farmBtn.Font = Enum.Font.GothamBold
-	farmBtn.TextSize = 11
-	farmBtn.Parent = frame
+    unlockBtn.MouseButton1Click:Connect(function()
+        local cleaned = string.upper(
+            (rawKey:gsub("%s+", ""))
+        )
 
-	local farmCorner = Instance.new("UICorner")
-	farmCorner.CornerRadius = UDim.new(0, 8)
-	farmCorner.Parent = farmBtn
+        if cleaned == SECRET_KEY then
+            unlocked = true
+            keyFrame.Visible = false
+            mainFrame.Visible = true
+        else
+            rawKey = ""
+            syncing = true
+            keyBox.Text = ""
+            syncing = false
+            keyBox.PlaceholderText = "المفتاح غير صحيح"
+        end
+    end)
 
-	local capBtn = Instance.new("TextButton")
-	capBtn.Size = UDim2.new(1, -20, 0, 34)
-	capBtn.Position = UDim2.new(0, 10, 0, 120)
-	capBtn.BackgroundColor3 = Color3.fromRGB(45, 45, 58)
-	capBtn.Text = "CAPTURE NEXT EAT/DRINK"
-	capBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
-	capBtn.Font = Enum.Font.GothamBold
-	capBtn.TextSize = 11
-	capBtn.Parent = frame
+    enableBtn.MouseButton1Click:Connect(function()
+        if not unlocked then return end
 
-	local capCorner = Instance.new("UICorner")
-	capCorner.CornerRadius = UDim.new(0, 8)
-	capCorner.Parent = capBtn
+        survivalEnabled = true
+        enableBtn.BackgroundColor3 = Color3.fromRGB(55, 205, 120)
+    end)
 
-	local headBtn = Instance.new("TextButton")
-	headBtn.Size = UDim2.new(1, -20, 0, 34)
-	headBtn.Position = UDim2.new(0, 10, 0, 160)
-	headBtn.BackgroundColor3 = Color3.fromRGB(34, 139, 34)
-	headBtn.Text = "HEAD UP ON EAT/DRINK: ON"
-	headBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
-	headBtn.Font = Enum.Font.GothamBold
-	headBtn.TextSize = 11
-	headBtn.Parent = frame
-
-	local headCorner = Instance.new("UICorner")
-	headCorner.CornerRadius = UDim.new(0, 8)
-	headCorner.Parent = headBtn
-
-	local statusLbl = Instance.new("TextLabel")
-	statusLbl.Size = UDim2.new(1, -20, 0, 44)
-	statusLbl.Position = UDim2.new(0, 10, 0, 200)
-	statusLbl.BackgroundTransparency = 1
-	statusLbl.TextWrapped = true
-	statusLbl.Text = "Unlocked with KSR TOP!"
-	statusLbl.TextColor3 = Color3.fromRGB(210, 210, 220)
-	statusLbl.Font = Enum.Font.Gotham
-	statusLbl.TextSize = 10
-	statusLbl.Parent = frame
-
-	submitBtn.MouseButton1Click:Connect(function()
-		if keyBox.Text == Config.RequiredKey then
-			Config.Unlocked = true
-			keyFrame.Visible = false
-			frame.Visible = true
-		else
-			keyMsg.Text = "Wrong key! Use: KSR TOP"
-			keyMsg.TextColor3 = Color3.fromRGB(255, 80, 80)
-		end
-	end)
-
-	closeBtn.MouseButton1Click:Connect(function()
-		if Config.Unlocked then
-			frame.Visible = false
-			openBtn.Visible = true
-		end
-	end)
-
-	openBtn.MouseButton1Click:Connect(function()
-		if Config.Unlocked then
-			openBtn.Visible = false
-			frame.Visible = true
-		end
-	end)
-
-	fastBtn.MouseButton1Click:Connect(function()
-		if not Config.Unlocked then return end
-		Config.FastGoEnabled = not Config.FastGoEnabled
-		if Config.FastGoEnabled then
-			fastBtn.Text = "FAST GO: ON"
-			fastBtn.BackgroundColor3 = Color3.fromRGB(34, 139, 34)
-		else
-			fastBtn.Text = "FAST GO: OFF"
-			fastBtn.BackgroundColor3 = Color3.fromRGB(150, 30, 30)
-		end
-	end)
-
-	farmBtn.MouseButton1Click:Connect(function()
-		if not Config.Unlocked then return end
-		Config.AutoEatDrink = not Config.AutoEatDrink
-		if Config.AutoEatDrink then
-			CycleState.Phase = "EAT"
-			CycleState.PhaseEndTime = os.clock() + Config.EatPhaseDuration
-			CycleState.FoodIndex = 1
-			CycleState.WaterIndex = 1
-			farmBtn.Text = "AUTO EAT/DRINK: ON"
-			farmBtn.BackgroundColor3 = Color3.fromRGB(34, 139, 34)
-		else
-			farmBtn.Text = "AUTO EAT/DRINK: OFF"
-			farmBtn.BackgroundColor3 = Color3.fromRGB(150, 30, 30)
-		end
-	end)
-
-	capBtn.MouseButton1Click:Connect(function()
-		if not Config.Unlocked then return end
-		Config.CaptureMode = true
-		capBtn.Text = "WAITING FOR YOUR TAP..."
-		capBtn.BackgroundColor3 = Color3.fromRGB(180, 110, 20)
-		statusLbl.Text = "Tap Eat or Drink on your Deer now!"
-	end)
-
-	headBtn.MouseButton1Click:Connect(function()
-		if not Config.Unlocked then return end
-		Config.HeadUpEnabled = not Config.HeadUpEnabled
-		if Config.HeadUpEnabled then
-			headBtn.Text = "HEAD UP ON EAT/DRINK: ON"
-			headBtn.BackgroundColor3 = Color3.fromRGB(34, 139, 34)
-		else
-			headBtn.Text = "HEAD UP ON EAT/DRINK: OFF"
-			headBtn.BackgroundColor3 = Color3.fromRGB(150, 30, 30)
-		end
-	end)
-
-	return statusLbl, capBtn
+    disableBtn.MouseButton1Click:Connect(function()
+        survivalEnabled = false
+        enableBtn.BackgroundColor3 = Color3.fromRGB(35, 155, 90)
+        unlockSpot()
+    end)
 end
 
-local statusLabel, captureButton = buildUI()
+pcall(buildUI)
 
 task.spawn(function()
-	while true do
-		if Config.Unlocked and Config.FastGoEnabled and not Config.AutoEatDrink then
-			local _, root = getCharacterParts()
-			if root then
-				local target = findNearestTarget(root)
-				if target then
-					fastGoToTarget(root, target)
-					statusLabel.Text = "Fast Go -> " .. target.Name
-				end
-			end
-		end
-		task.wait(Config.FastMoveDelay)
-	end
-end)
+    while true do
+        task.wait(0.25)
 
-task.spawn(function()
-	local lastFoodSwitch = 0
-	local lastWaterCheck = 0
+        if unlocked and survivalEnabled then
+            pcall(runFoodUntil100)
+            pcall(unlockSpot)
 
-	while true do
-		if Config.Unlocked then
-			if not Config.CaptureMode and captureButton.Text == "WAITING FOR YOUR TAP..." then
-				captureButton.Text = "CAPTURE NEXT EAT/DRINK"
-				captureButton.BackgroundColor3 = Color3.fromRGB(45, 45, 58)
-				statusLabel.Text = "Captured (" .. tostring(#Config.CapturedActions) .. " action ready)"
-			end
+            if not (unlocked and survivalEnabled) then
+                continue
+            end
 
-			if Config.AutoEatDrink then
-				local now = os.clock()
-				local _, root = getCharacterParts()
-
-				if CycleState.PhaseEndTime <= 0 then
-					CycleState.Phase = "EAT"
-					CycleState.PhaseEndTime = now + Config.EatPhaseDuration
-				end
-
-				if CycleState.Phase == "EAT" then
-					if now >= CycleState.PhaseEndTime then
-						CycleState.Phase = "DRINK"
-						CycleState.PhaseEndTime = now + Config.DrinkPhaseDuration
-						CycleState.WaterIndex = 1
-					else
-						local foodPoint = Config.FoodPoints[CycleState.FoodIndex] or Config.FoodPoints[1]
-						if root and foodPoint then
-							fastGoToPosition(root, foodPoint)
-						end
-						fireCapturedRemotes("EAT")
-						raiseDeerHead()
-
-						if now - lastFoodSwitch >= 10 then
-							lastFoodSwitch = now
-							CycleState.FoodIndex = (CycleState.FoodIndex % #Config.FoodPoints) + 1
-						end
-
-						local rem = math.max(0, math.ceil(CycleState.PhaseEndTime - now))
-						statusLabel.Text = string.format("EAT #%d | %ds left", CycleState.FoodIndex, rem)
-					end
-				elseif CycleState.Phase == "DRINK" then
-					if now >= CycleState.PhaseEndTime then
-						CycleState.Phase = "EAT"
-						CycleState.PhaseEndTime = now + Config.EatPhaseDuration
-						CycleState.FoodIndex = 1
-					else
-						local waterPoint = Config.WaterPoints[CycleState.WaterIndex] or Config.WaterPoints[1]
-						if root and waterPoint then
-							fastGoToPosition(root, waterPoint)
-
-							if now - lastWaterCheck >= 1.5 then
-								lastWaterCheck = now
-								local hasWater = isWaterNearPoint(waterPoint, 30)
-								if not hasWater and CycleState.WaterIndex < #Config.WaterPoints then
-									CycleState.WaterIndex = CycleState.WaterIndex + 1
-									waterPoint = Config.WaterPoints[CycleState.WaterIndex]
-									fastGoToPosition(root, waterPoint)
-								end
-							end
-						end
-
-						fireCapturedRemotes("DRINK")
-						raiseDeerHead()
-
-						local rem = math.max(0, math.ceil(CycleState.PhaseEndTime - now))
-						statusLabel.Text = string.format("DRINK #%d | %ds left", CycleState.WaterIndex, rem)
-					end
-				end
-			end
-		end
-		task.wait(Config.ActionDelay)
-	end
+            pcall(runDrinkUntil100)
+            pcall(unlockSpot)
+        end
+    end
 end)
